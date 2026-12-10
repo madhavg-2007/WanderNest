@@ -2,9 +2,13 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const User = require("../models/Users");
+const { pool } = require("../config/database");
 
 const router = express.Router();
+
+// ======================================
+// SIGNUP
+// ======================================
 
 router.post("/signup", async (req, res, next) => {
   try {
@@ -48,9 +52,12 @@ router.post("/signup", async (req, res, next) => {
       });
     }
 
-    const existingUser = await User.findOne({ email: cleanEmail });
+    const [existingUsers] = await pool.execute(
+      "SELECT user_id FROM users WHERE email = ? LIMIT 1",
+      [cleanEmail]
+    );
 
-    if (existingUser) {
+    if (existingUsers.length > 0) {
       return res.status(409).json({
         success: false,
         message: "An account with this email already exists.",
@@ -59,31 +66,36 @@ router.post("/signup", async (req, res, next) => {
 
     const passwordHash = await bcrypt.hash(password, 12);
 
-    const user = await User.create({
-      name: cleanName,
-      email: cleanEmail,
-      passwordHash,
-    });
+    const [result] = await pool.execute(
+      `INSERT INTO users (name, email, password_hash)
+       VALUES (?, ?, ?)`,
+      [cleanName, cleanEmail, passwordHash]
+    );
 
     res.status(201).json({
       success: true,
       message: "Account created successfully.",
       user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
+        id: String(result.insertId),
+        name: cleanName,
+        email: cleanEmail,
       },
     });
   } catch (error) {
-    if (error.code === 11000) {
+    if (error.code === "ER_DUP_ENTRY") {
       return res.status(409).json({
         success: false,
         message: "An account with this email already exists.",
       });
     }
+
     next(error);
   }
 });
+
+// ======================================
+// LOGIN
+// ======================================
 
 router.post("/login", async (req, res, next) => {
   try {
@@ -101,19 +113,34 @@ router.post("/login", async (req, res, next) => {
       });
     }
 
-    const user = await User.findOne({
-      email: email.trim().toLowerCase(),
-    }).select("+passwordHash");
+    const cleanEmail = email.trim().toLowerCase();
 
-    if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+    const [users] = await pool.execute(
+      `SELECT user_id, name, email, password_hash
+       FROM users
+       WHERE email = ?
+       LIMIT 1`,
+      [cleanEmail]
+    );
+
+    const user = users[0];
+
+    if (
+      !user ||
+      !(await bcrypt.compare(password, user.password_hash))
+    ) {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password.",
       });
     }
 
+    if (!process.env.JWT_SECRET) {
+      throw new Error("JWT_SECRET is not configured.");
+    }
+
     const token = jwt.sign(
-      { sub: user._id.toString() },
+      { sub: String(user.user_id) },
       process.env.JWT_SECRET,
       { expiresIn: "1h" }
     );
@@ -123,7 +150,7 @@ router.post("/login", async (req, res, next) => {
       message: "Login successful.",
       token,
       user: {
-        id: user._id,
+        id: String(user.user_id),
         name: user.name,
         email: user.email,
       },
@@ -134,4 +161,3 @@ router.post("/login", async (req, res, next) => {
 });
 
 module.exports = router;
-
