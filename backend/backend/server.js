@@ -33,6 +33,16 @@ app.use(
 
 app.use(express.json({ limit: "1mb" }));
 
+// Chatbot route
+app.all("/api/chat", async (req, res, next) => {
+  try {
+    const { default: chat } = await import("../../api/chat.js");
+    await chat(req, res);
+  } catch (error) {
+    next(error);
+  }
+});
+
 // Authentication routes
 app.use("/api/auth", authRoutes);
 
