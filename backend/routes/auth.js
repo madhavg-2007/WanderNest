@@ -1,15 +1,11 @@
-﻿
-const express = require("express");
+﻿const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const { pool } = require("../config/database");
+const User = require("../models/Users");
 
 const router = express.Router();
 
-// ======================================
 // SIGNUP
-// ======================================
-
 router.post("/signup", async (req, res, next) => {
   try {
     const { name, email, password } = req.body;
@@ -52,12 +48,11 @@ router.post("/signup", async (req, res, next) => {
       });
     }
 
-    const [existingUsers] = await pool.execute(
-      "SELECT user_id FROM users WHERE email = ? LIMIT 1",
-      [cleanEmail]
-    );
+    const existingUser = await User.findOne({
+      email: cleanEmail,
+    }).select("_id");
 
-    if (existingUsers.length > 0) {
+    if (existingUser) {
       return res.status(409).json({
         success: false,
         message: "An account with this email already exists.",
@@ -66,23 +61,23 @@ router.post("/signup", async (req, res, next) => {
 
     const passwordHash = await bcrypt.hash(password, 12);
 
-    const [result] = await pool.execute(
-      `INSERT INTO users (name, email, password_hash)
-       VALUES (?, ?, ?)`,
-      [cleanName, cleanEmail, passwordHash]
-    );
+    const user = await User.create({
+      name: cleanName,
+      email: cleanEmail,
+      passwordHash,
+    });
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       message: "Account created successfully.",
       user: {
-        id: String(result.insertId),
-        name: cleanName,
-        email: cleanEmail,
+        id: String(user._id),
+        name: user.name,
+        email: user.email,
       },
     });
   } catch (error) {
-    if (error.code === "ER_DUP_ENTRY") {
+    if (error.code === 11000) {
       return res.status(409).json({
         success: false,
         message: "An account with this email already exists.",
@@ -93,10 +88,7 @@ router.post("/signup", async (req, res, next) => {
   }
 });
 
-// ======================================
 // LOGIN
-// ======================================
-
 router.post("/login", async (req, res, next) => {
   try {
     const { email, password } = req.body;
@@ -115,19 +107,13 @@ router.post("/login", async (req, res, next) => {
 
     const cleanEmail = email.trim().toLowerCase();
 
-    const [users] = await pool.execute(
-      `SELECT user_id, name, email, password_hash
-       FROM users
-       WHERE email = ?
-       LIMIT 1`,
-      [cleanEmail]
-    );
-
-    const user = users[0];
+    const user = await User.findOne({
+      email: cleanEmail,
+    }).select("+passwordHash");
 
     if (
       !user ||
-      !(await bcrypt.compare(password, user.password_hash))
+      !(await bcrypt.compare(password, user.passwordHash))
     ) {
       return res.status(401).json({
         success: false,
@@ -140,17 +126,17 @@ router.post("/login", async (req, res, next) => {
     }
 
     const token = jwt.sign(
-      { sub: String(user.user_id) },
+      { sub: String(user._id) },
       process.env.JWT_SECRET,
       { expiresIn: "1h" }
     );
 
-    res.json({
+    return res.json({
       success: true,
       message: "Login successful.",
       token,
       user: {
-        id: String(user.user_id),
+        id: String(user._id),
         name: user.name,
         email: user.email,
       },
